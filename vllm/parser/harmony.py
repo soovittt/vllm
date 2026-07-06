@@ -290,7 +290,22 @@ class HarmonyParser(DelegatingParser):
         segments: list[Segment] = []
         reasoning_token_count = 0
         for token_id in token_ids:
-            self._harmony_parser.process(token_id)
+            try:
+                self._harmony_parser.process(token_id)
+            except HarmonyError:
+                # A malformed model-emitted control-token sequence (e.g. a
+                # token where the parser expects a message start) makes the
+                # underlying Harmony parser raise. Stop consuming this chunk
+                # and return what parsed so far instead of letting the error
+                # escape into the streaming generator, which would abort the
+                # request with a 5xx mid-stream.
+                logger.warning(
+                    "Harmony parser rejected a token in the model output; "
+                    "returning the content parsed so far and dropping the "
+                    "rest of this chunk. This usually indicates a malformed "
+                    "assistant turn."
+                )
+                break
             channel = self._harmony_parser.current_channel
             recipient = self._normalize_recipient(
                 self._harmony_parser.current_recipient

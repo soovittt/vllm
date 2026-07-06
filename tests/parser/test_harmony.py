@@ -155,6 +155,23 @@ class TestFlush:
 
         assert harmony_parser._parser is None
 
+    def test_process_chunk_recovers_on_malformed_control_token(self, harmony_parser):
+        # A complete message followed by a stray <|return|> where the parser
+        # expects the next message start (observed in production as gpt-oss
+        # emitting token 200002 while the parser expects start token 200006).
+        # process_chunk must not let HarmonyError escape; it returns what
+        # parsed before the malformed token.
+        tokens = encode_output("<|channel|>final<|message|>hi<|end|><|return|>")
+
+        result = harmony_parser.process_chunk(tokens)
+
+        completed = [
+            seg.completed_message
+            for seg in result.segments
+            if seg.completed_message is not None
+        ]
+        assert any(get_text(msg) == "hi" for msg in completed)
+
 
 class TestParse:
     # Rendered conversation outputs.
@@ -525,6 +542,26 @@ class TestParseDelta:
         assert delta.reasoning is None
         assert not delta.tool_calls
         assert parser._parser is None
+
+    def test_malformed_control_token_does_not_abort_stream(
+        self, gpt_oss_tokenizer, chat_request
+    ):
+        # A stray <|return|> mid-stream previously raised HarmonyError out of
+        # parse_delta -> chat_completion_stream_generator -> 5xx. It must now
+        # be swallowed so the stream completes.
+        parser = HarmonyParser(gpt_oss_tokenizer)
+
+        delta = parser.parse_delta(
+            delta_text="hi",
+            delta_token_ids=encode_output(
+                "<|channel|>final<|message|>hi<|end|><|return|>"
+            ),
+            request=chat_request,
+            finished=True,
+        )
+
+        assert delta is not None
+        assert delta.content == "hi"
 
     @pytest.mark.parametrize("tool_channel", ["commentary", "analysis"])
     def test_tool_call_split_across_deltas(
